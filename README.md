@@ -19,13 +19,13 @@ The planned Python engine reads slide pyramids and produces spatially aligned ti
 | Location | Current state |
 | --- | --- |
 | [client/](client/) | React/TypeScript starter with locked npm dependencies. |
-| `engine/` | Planned location of the standalone WSI engine. The working directory is empty. |
+| [engine/](engine/) | Standalone WSI engine: slide inspection, annotation overlay and tissue mask, with tests. See the [engine guide](docs/engine-guide.md). |
 | [server/](server/) | Placeholder for the planned Django backend. |
 | `requirements.txt` | Provisional Python dependency list in the working tree. |
-| [docs/](docs/) | [Architecture](docs/architecture.md), [decisions](docs/decisions.md), and [roadmap](docs/roadmap.md). |
+| [docs/](docs/) | [Engine guide](docs/engine-guide.md), [architecture](docs/architecture.md), [decisions](docs/decisions.md), and [roadmap](docs/roadmap.md). |
 | [AGENTS.md](AGENTS.md) | Coding agent instructions. |
 
-The CPU slide inspector (`python engine/inspect_slide.py SLIDE`, shared helpers in `engine/wsi.py`, output in `data/inspection/`; dev tools: `pip install pytest ruff tifffile` in `venv/`) is implemented and verified on both fixtures, pending review. Run the unit tests with `pytest` and the real-slide checks with `pytest -m real_slide -s`. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
+The engine currently inspects a slide, overlays its annotation, and finds tissue. It has been run on two real CAMELYON16 slides. Tiling, feature extraction and the models are still ahead. See the [engine guide](docs/engine-guide.md) for usage and the [roadmap](docs/roadmap.md) for milestone status.
 
 ## Development setup
 
@@ -43,20 +43,13 @@ npm run dev -- --host 127.0.0.1
 
 Open the loopback URL printed by Vite. Lint and build passed, and the dev server served the starter over HTTP in a temporary copy of the client.
 
-**Python reader check** · From the repository root, create a local environment with uv and an installed Python 3.14 interpreter if `venv/` is absent. This installs only the reader dependencies.
-
-```sh
-uv venv --python 3.14 --no-python-downloads venv
-uv pip install --python venv/bin/python openslide-python openslide-bin Pillow
-```
-
-Check either the new environment or the existing `venv/`.
+**Python engine** · From the repository root, use the local `venv/` (Python 3.14). Setup, test data and commands are in the [engine guide](docs/engine-guide.md). To check that the reader imports:
 
 ```sh
 ./venv/bin/python -c 'import openslide, PIL; print(openslide.__version__, openslide.__library_version__, PIL.__version__)'
 ```
 
-Setup and imports passed in a fresh Linux environment using Python 3.14.10, OpenSlide Python 1.4.7, native OpenSlide 4.0.1, and Pillow 13.0.0. The repository has no Python application entry point or test suite yet.
+Setup and imports passed in a fresh Linux environment using Python 3.14.10, OpenSlide Python 1.4.7, native OpenSlide 4.0.1, and Pillow 13.0.0.
 
 ## Engineering conventions
 
