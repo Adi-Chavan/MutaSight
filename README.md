@@ -19,13 +19,13 @@ The planned Python engine reads slide pyramids and produces spatially aligned ti
 | Location | Current state |
 | --- | --- |
 | [client/](client/) | React/TypeScript starter with locked npm dependencies. |
-| [engine/](engine/) | Standalone WSI engine: slide inspection, annotation overlay and tissue mask, with tests. See the [engine guide](docs/engine-guide.md). |
+| [engine/](engine/) | Standalone WSI engine: slide inspection, annotation overlay, tissue mask and multi-scale tiling, with tests. See the [engine guide](docs/engine-guide.md). |
 | [server/](server/) | Placeholder for the planned Django backend. |
 | `requirements.txt` | Provisional Python dependency list in the working tree. |
 | [docs/](docs/) | [Engine guide](docs/engine-guide.md), [architecture](docs/architecture.md), [decisions](docs/decisions.md), and [roadmap](docs/roadmap.md). |
 | [AGENTS.md](AGENTS.md) | Coding agent instructions. |
 
-The engine currently inspects a slide, overlays its annotation, and finds tissue. It has been run on two real CAMELYON16 slides. Tiling, feature extraction and the models are still ahead. See the [engine guide](docs/engine-guide.md) for usage and the [roadmap](docs/roadmap.md) for milestone status.
+The engine currently inspects a slide, overlays its annotation, finds tissue, and tiles the slide into a saved list of tissue tiles that can be read at several zoom levels with a shared centre. It has been run on two real CAMELYON16 slides. Feature extraction and the models are still ahead. See the [engine guide](docs/engine-guide.md) for usage and the [roadmap](docs/roadmap.md) for milestone status.
 
 ## Development setup
 

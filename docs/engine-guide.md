@@ -4,13 +4,14 @@ How to set up and use the slide-processing engine in `engine/`. It runs on CPU, 
 
 ## What it does today
 
-A whole-slide image (WSI) is a gigapixel microscope picture stored as a stack of the same image at several zoom levels (a pyramid). The engine currently does three things, each as a separate command:
+A whole-slide image (WSI) is a gigapixel microscope picture stored as a stack of the same image at several zoom levels (a pyramid). The engine currently does four things, each as a separate command:
 
 1. **Inspect** a slide: write its metadata and a small preview picture.
 2. **Check an annotation**: draw a dataset's hand-made tumor outline on the slide to confirm the coordinates line up.
 3. **Find tissue**: mark where tissue is on the preview, so later steps ignore the blank glass.
+4. **Tile**: lay a fixed grid over the slide, keep the tiles that contain tissue, and save them as a list. Each tile can then be read at several zoom levels that share one centre.
 
-Tiling, feature extraction and the models come in later milestones. See the [roadmap](roadmap.md).
+Feature extraction and the models come in later milestones. See the [roadmap](roadmap.md).
 
 ## Setup
 
@@ -79,14 +80,53 @@ python engine/tissue.py data/fixtures/normal_004.tif
 
 A pixel is tissue when its colour saturation is at least 20 of 255. Glass has almost none. Small gaps are filled and specks under 100 preview pixels are dropped.
 
+### 4. Tile a slide
+
+```sh
+python engine/tiling.py data/fixtures/tumor_002.tif --annotation data/fixtures/tumor_002.xml
+python engine/tiling.py data/fixtures/normal_004.tif
+```
+
+Output goes to `data/tiles/` (Git-ignored).
+
+| Output | Contents |
+| --- | --- |
+| `<name>.tiles.csv` | One row per kept tile: id, grid position, level-0 footprint and centre, tissue share, share on the slide, and (with an annotation) the tumor share of the tile. Rows are in a fixed order, so repeated runs give identical bytes. |
+| `<name>.tiles.json` | Parameters, the calibration used with its alternatives and discrepancy, grid, tissue and tile counts, tumor retention, stage times, read benchmark, peak memory, software versions. |
+| `<name>.tiles_overlay.png` | Shrunken slide with a green box on every kept tile. With `--annotation`, each lesion is outlined and circled: blue if a kept tile covers any of it, magenta if it was missed. |
+
+Options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--tile-size` | 256 | Output pixels per side, the same for every scale. |
+| `--stride` | tile size | Output pixels between tile origins. Smaller than the tile size overlaps tiles. |
+| `--scales` | `0.5,2,8` | Micrometres per pixel of each view, finest first. The first scale defines the grid. Values finer than the slide's own resolution are refused. |
+| `--min-tissue` | 0.1 | Smallest share of a tile that must be tissue. |
+| `--boundary` | `pad` | `pad` keeps tiles that hang over the slide edge and fills the missing area with white. `drop` keeps only tiles whose views at every scale lie fully on the slide. |
+| `--read-tiles` | 64 | Tiles to read for the time and memory benchmark: a number, `0`, or `all`. |
+
+How it works:
+
+- **Grid.** Tile (i, j) starts at `(i * step_x, j * step_y)` in level-0 pixels, where `step = stride * scale / um_per_pixel`. Coordinates are multiplied from the index, so they never drift. Tiles whose footprint is not a whole number of pixels are fine.
+- **Tissue filter.** A tile is kept when at least `--min-tissue` of its footprint is on the tissue mask. Area off the slide counts as not tissue.
+- **Reading a tile.** Every scale of a tile has the same centre and the same number of output pixels. A larger scale shows more tissue. Each output pixel is placed at its exact physical position, then sampled with bilinear interpolation from the coarsest stored level that is at least as fine as the scale.
+- **Padding.** Output pixels that fall off the slide are white, and a separate `valid` mask marks them. Blank (unscanned) pixels inside the slide are white too, but stay valid.
+- **Tumor retention.** Reported two ways. Pixel retention is the share of tumor area covered by kept tiles. Lesion retention lists each connected piece of tumor with its size in µm, the share covered, and how many tiles touch it. A lesion is missed when no kept tile covers any of it. High pixel retention can hide a missed small lesion, so check both.
+
+### Pixel size
+
+The commands use the pixel size of level 0, read as follows. OpenSlide's `mpp` is adopted (for Philips slides it equals the top-level `DICOM_PIXEL_SPACING`, which the file stores in millimetres, row then column). The scanner's pyramid record for level 0 (`PIIM...[0]`) gives a slightly different number. It is kept as an alternative with its difference, and the run stops if it differs by more than 2%. If `mpp` is missing or disagrees with the top-level spacing, the commands stop with exit code 5 and ask for a documented source. Spacing for other levels is the level-0 value times that level's downsampling. No dataset-wide value is built in. `inspect_slide.py` writes the result as `calibration_resolution`.
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 2 | The slide or annotation is missing, unreadable or not supported. |
+| 2 | The slide, annotation or an option is missing, unreadable, invalid or not supported. |
 | 3 | No stored level fits the pixel limit, so no preview was made. |
-| 4 | No tissue was found (`tissue.py` only). |
+| 4 | No tissue was found (`tissue.py`), or no tile passed the tissue filter (`tiling.py`). |
+| 5 | No trustworthy pixel size could be resolved (`tiling.py`). |
 
 ## Coordinates
 
@@ -101,8 +141,9 @@ CAMELYON16 ships ASAP XML files. A `Tumor` polygon is tumor. An `Exclusion` poly
 | File | Role |
 | --- | --- |
 | `wsi.py` | Shared code: pixel-size calibration, level-0 geometry (`Window`, `plan_read`, `read_footprint`), bounded preview, checksum, errors. |
-| `annotations.py` | Load ASAP XML, check polygons, rasterize a window. |
+| `annotations.py` | Load ASAP XML, check polygons, split tumor into lesions, rasterize a window. |
 | `tissue.py` | Tissue mask and its metrics (command). |
+| `tiling.py` | Tile grid, tissue filter, tumor retention, multi-scale reads and the benchmark (command). |
 | `inspect_slide.py` | Inspection (command). |
 | `overlay_annotation.py` | Annotation overlay (command). |
 | `tests/` | Pytest checks. |
@@ -110,13 +151,16 @@ CAMELYON16 ships ASAP XML files. A `Tumor` polygon is tumor. An `Exclusion` poly
 ## Tests
 
 ```sh
-pytest                      # 71 unit tests on small synthetic slides, a few seconds
+pytest                      # 157 unit tests on small synthetic slides, a few seconds
 pytest -m real_slide -s     # runs the commands on the real fixtures and prints timings
 ruff check engine && ruff format --check engine
 ```
 
 ## Known limits
 
-- **Pixel size is unresolved on both fixtures.** `openslide.mpp` and the scanner's own pixel spacing give 0.243094 µm, and its level-0 record gives 0.243902 µm (0.3% apart). The inspector reports `conflicting` and no value, and calibrated reads must wait for a documented source.
+- **Pixel size comes from slide metadata only.** Both fixtures resolve to 0.243094 µm. The scanner's level-0 record says 0.243902 µm (0.33% apart). CAMELYON16 publishes no exact pixel size, so the true value is unknown. A 0.33% error shifts a 128 µm field of view by about 0.4 µm.
+- **Tile size, scales, tissue threshold and boundary policy are provisional defaults.** They are not tuned.
+- **Lesion retention rests on one lesion** in the only annotated fixture. The code and tests cover many lesions, but the real data cannot show a missed small lesion.
+- Views are resampled bilinearly from a stored level that can be up to 2x finer than the requested scale, which can alias fine texture. Resampling methods have not been compared.
 - The tissue test uses colour only. Pale tissue such as fat can fall below the threshold, so it is checked against annotated tumor but not yet against a reviewed normal-tissue reference.
 - Only the Philips-format CAMELYON16 TIFFs have been tried. OpenSlide supports other formats, but they are untested here.

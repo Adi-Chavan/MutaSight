@@ -1,6 +1,6 @@
 # Architecture
 
-The implemented parts are a React/Vite starter and the first stages of the standalone engine (slide inspection, annotation handling and tissue detection, described in the [engine guide](engine-guide.md)). Tiling, the model pipelines, the Django application, the viewer, and the cloud workflow are proposed. [CONTEXT.md](../CONTEXT.md) defines the domain contracts, [decisions.md](decisions.md) records choices and experiments, and [roadmap.md](roadmap.md) governs implementation order.
+The implemented parts are a React/Vite starter and the first stages of the standalone engine (slide inspection, annotation handling, tissue detection and multi-scale tiling, described in the [engine guide](engine-guide.md)). The model pipelines, the Django application, the viewer, and the cloud workflow are proposed. [CONTEXT.md](../CONTEXT.md) defines the domain contracts, [decisions.md](decisions.md) records choices and experiments, and [roadmap.md](roadmap.md) governs implementation order.
 
 ## Proposed analysis flow
 
