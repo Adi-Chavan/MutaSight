@@ -55,7 +55,8 @@ def test_real_tissue_mask(tmp_path: Path) -> None:
         print(
             f"\n{name}: tissue {100 * m['tissue_fraction']:.2f}% of area, "
             f"{m['tissue_components']} pieces, rejected {m['rejected_area_level0_px2']:.3g} px2, "
-            f"elapsed {report['run']['elapsed_seconds']:.1f}s peak {report['run']['peak_rss_mb']:.0f}MB"
+            f"elapsed {report['run']['elapsed_seconds']:.1f}s "
+            f"peak {report['run']['peak_rss_mb']:.0f}MB"
             + (f", tumor retained {m['tumor_retained_fraction']:.4f}" if annotated else "")
         )
         assert 0.005 < m["tissue_fraction"] < 0.2
