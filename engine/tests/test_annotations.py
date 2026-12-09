@@ -10,6 +10,7 @@ from annotations import (
     check_annotations,
     load_asap_xml,
     rasterize_window,
+    tumor_lesions,
 )
 from wsi import Window
 
@@ -235,3 +236,37 @@ def test_overlay_script_rejects_bad_annotation(make_slide, tmp_path: Path, capsy
     bad.write_text("<nope")
     assert main([str(make_slide()), str(bad), "--out-dir", str(tmp_path / "o")]) == 2
     assert "XML" in capsys.readouterr().err
+
+
+# --- lesions: separate connected pieces of tumor ---------------------------------------------
+
+
+def test_separate_polygons_are_separate_lesions() -> None:
+    a = tumor(*square(0, 0, 10, 10))
+    b = tumor(*square(100, 100, 102, 102))
+    lesions = tumor_lesions([b, a])
+    assert [round(lz.area) for lz in lesions] == [
+        100,
+        4,
+    ]  # deterministic: by position, not input order
+
+
+def test_overlapping_polygons_are_one_lesion() -> None:
+    lesions = tumor_lesions([tumor(*square(0, 0, 10, 10)), tumor(*square(5, 5, 15, 15))])
+    assert len(lesions) == 1
+    assert lesions[0].area == pytest.approx(175)
+
+
+def test_exclusion_is_removed_from_the_lesion() -> None:
+    hole = Annotation("e", "Exclusion", tuple(square(2, 2, 4, 4)))
+    (lesion,) = tumor_lesions([tumor(*square(0, 0, 10, 10)), hole])
+    assert lesion.area == pytest.approx(96)
+
+
+def test_exclusion_that_splits_a_polygon_gives_two_lesions() -> None:
+    cut = Annotation("e", "Exclusion", tuple(square(4, -1, 6, 11)))
+    assert len(tumor_lesions([tumor(*square(0, 0, 10, 10)), cut])) == 2
+
+
+def test_no_tumor_means_no_lesions() -> None:
+    assert tumor_lesions([]) == []

@@ -103,6 +103,19 @@ def tumor_area(annotations: list[Annotation]) -> float:
     return float(tumor.difference(cut).area)
 
 
+def tumor_lesions(annotations: list[Annotation]) -> list[Polygon]:
+    """Connected pieces of tumor (Tumor minus Exclusion), ordered by position so runs repeat.
+
+    A lesion is a connected piece of the final tumor region, so overlapping polygons merge and an
+    exclusion that cuts a polygon in two gives two lesions.
+    """
+    tumor = shapely.union_all([_geometry(a) for a in annotations if a.group == "Tumor"])
+    cut = shapely.union_all([_geometry(a) for a in annotations if a.group == "Exclusion"])
+    parts = shapely.get_parts(tumor.difference(cut))
+    lesions = [g for g in parts if g.geom_type == "Polygon" and g.area > 0]
+    return sorted(lesions, key=lambda g: g.bounds)
+
+
 def _inside(geometry, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:  # noqa: ANN001
     """Which (x, y) grid points lie inside the geometry. Only the bounding box is evaluated."""
     out = np.zeros((len(ys), len(xs)), dtype=bool)
