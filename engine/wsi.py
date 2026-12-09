@@ -89,6 +89,70 @@ def calibration_from_properties(props: dict[str, str]) -> dict[str, dict]:
     return result
 
 
+# --- geometry --------------------------------------------------------------------------------
+#
+# Everything is anchored in level-0 pixel coordinates (floats). A pixel (i, j) of a level with
+# downsample (sx, sy) covers the half-open level-0 rectangle [i*sx, (i+1)*sx) x [j*sy, (j+1)*sy)
+# and its centre is ((i + 0.5)*sx, (j + 0.5)*sy). Integers appear only when reading pixels.
+
+_EPS = 1e-9  # absorbs float noise so a footprint computed from integers reads back the same
+
+
+@dataclass(frozen=True)
+class Window:
+    """Half-open level-0 rectangle [x0, x1) x [y0, y1): the footprint a caller asks for."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(v) for v in (self.x0, self.y0, self.x1, self.y1)):
+            raise ValueError("window coordinates must be finite")
+        if self.x1 <= self.x0 or self.y1 <= self.y0:
+            raise ValueError(f"window must have positive size, got {self}")
+
+    @property
+    def width(self) -> float:
+        return self.x1 - self.x0
+
+    @property
+    def height(self) -> float:
+        return self.y1 - self.y0
+
+
+# (x, y, width, height) in pixels of one stored level
+ReadWindow = tuple[int, int, int, int]
+
+
+def level_scale(level_sizes: list[tuple[int, int]], level: int) -> tuple[float, float]:
+    """Level-0 pixels per level pixel on each axis. May be noninteger and differ per axis."""
+    w0, h0 = level_sizes[0]
+    w, h = level_sizes[level]
+    return w0 / w, h0 / h
+
+
+def plan_read(
+    window: Window, scale_x: float, scale_y: float, level_size: tuple[int, int]
+) -> ReadWindow:
+    """Smallest whole-pixel window of a level that covers `window`, clipped to the level."""
+    w, h = level_size
+    x0 = max(0, math.floor(window.x0 / scale_x + _EPS))
+    y0 = max(0, math.floor(window.y0 / scale_y + _EPS))
+    x1 = min(w, math.ceil(window.x1 / scale_x - _EPS))
+    y1 = min(h, math.ceil(window.y1 / scale_y - _EPS))
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError(f"{window} is outside the level ({w}x{h} pixels)")
+    return x0, y0, x1 - x0, y1 - y0
+
+
+def read_footprint(read_window: ReadWindow, scale_x: float, scale_y: float) -> Window:
+    """The actual level-0 footprint of an integer-aligned read window."""
+    x, y, w, h = read_window
+    return Window(x * scale_x, y * scale_y, (x + w) * scale_x, (y + h) * scale_y)
+
+
 # --- preview ---------------------------------------------------------------------------------
 
 
