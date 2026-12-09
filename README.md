@@ -25,7 +25,7 @@ The planned Python engine reads slide pyramids and produces spatially aligned ti
 | [docs/](docs/) | [Architecture](docs/architecture.md), [decisions](docs/decisions.md), and [roadmap](docs/roadmap.md). |
 | [AGENTS.md](AGENTS.md) | Coding agent instructions. |
 
-The CPU slide inspector (`python -m mutasight inspect SLIDE --out-dir DIR`, set up with `uv sync`) is implemented and verified on both fixtures, pending review. Run the unit tests with `uv run pytest` and the real-slide checks with `uv run pytest -m real_slide -s`. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
+The CPU slide inspector (`python -m mutasight inspect SLIDE --out-dir DIR`, after `pip install -e . pytest ruff tifffile` in `venv/`) is implemented and verified on both fixtures, pending review. Run the unit tests with `pytest` and the real-slide checks with `pytest -m real_slide -s`. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
 
 ## Development setup
 
@@ -60,7 +60,7 @@ Setup and imports passed in a fresh Linux environment using Python 3.14.10, Open
 
 ## Engineering conventions
 
-- **Python dependencies and compatibility.** When Python implementation starts, use uv with a root `pyproject.toml` for direct dependencies, compatible Python versions, and development tools. Commit the resulting `uv.lock`. Keep development tools separate from runtime dependencies and introduce heavier packages when their milestone needs them. Confirm wheel and native-library compatibility on the intended platforms before setting the supported Python range. The current reader import check establishes local compatibility only. Recheck PyTorch and GPU support at the modeling milestone.
+- **Python dependencies and compatibility.** When Python implementation starts, use the project's `venv/` with a root `pyproject.toml` for direct dependencies, compatible Python versions, and development tools. No lock file for now. Keep development tools separate from runtime dependencies and introduce heavier packages when their milestone needs them. Confirm wheel and native-library compatibility on the intended platforms before setting the supported Python range. The current reader import check establishes local compatibility only. Recheck PyTorch and GPU support at the modeling milestone.
 - **Code and tests.** Configure Ruff for linting and formatting and use type annotations on functions and data boundaries. Use Pytest for focused behavior checks. Unit tests cover pure geometry and validation, synthetic fixtures exercise deterministic pixel and boundary cases, and integration tests exercise the command and artifact path. Run real-slide checks separately against local fixtures and record which slides, commands, and measurements were used.
 - **Git and data.** Use small, reviewable milestone commits with relevant tests and documentation. Keep raw slides, downloaded annotations, generated datasets, checkpoints, caches, and large artifacts outside Git. Version code, small reproducible experiment configurations, and split manifests with portable dataset identifiers and references.
 - **Experiments and benchmarks.** Record each experiment's code version, config, split version, seeds, checkpoint, metrics, and hardware using the [provenance contract](CONTEXT.md#execution-reliability-and-portability). Version checkpoints and artifact sets under their run identities. Record representative workloads, timings, coverage, throughput, RAM/VRAM, and GPU hours. Use simple local records until a concrete need justifies a tracking service.
