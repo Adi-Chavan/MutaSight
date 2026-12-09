@@ -1,0 +1,14 @@
+openslide-python
+openslide-bin
+opencv-python-headless
+Pillow
+numpy
+shapely
+
+pandas
+pyarrow
+h5py
+
+scikit-learn
+matplotlib
+tensorboard
