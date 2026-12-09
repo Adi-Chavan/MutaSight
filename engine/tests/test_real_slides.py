@@ -37,3 +37,27 @@ def test_real_slide_inspection(name: str, tmp_path: Path) -> None:
     )
     assert len(report["levels"]) == 10
     assert report["preview"]["status"] == "ok"
+
+
+def test_real_tissue_mask(tmp_path: Path) -> None:
+    script = Path(__file__).resolve().parents[1] / "tissue.py"
+    for name, annotated in [("tumor_002", True), ("normal_004", False)]:
+        slide = FIXTURES / f"{name}.tif"
+        if not slide.is_file():
+            pytest.skip(f"fixture missing: {slide}")
+        cmd = [sys.executable, str(script), str(slide), "--out-dir", str(tmp_path)]
+        if annotated:
+            cmd += ["--annotation", str(FIXTURES / f"{name}.xml")]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stderr
+        report = json.loads((tmp_path / f"{name}.tissue.json").read_text())
+        m = report["metrics"]
+        print(
+            f"\n{name}: tissue {100 * m['tissue_fraction']:.2f}% of area, "
+            f"{m['tissue_components']} pieces, rejected {m['rejected_area_level0_px2']:.3g} px2, "
+            f"elapsed {report['run']['elapsed_seconds']:.1f}s peak {report['run']['peak_rss_mb']:.0f}MB"
+            + (f", tumor retained {m['tumor_retained_fraction']:.4f}" if annotated else "")
+        )
+        assert 0.005 < m["tissue_fraction"] < 0.2
+        if annotated:
+            assert m["tumor_retained_fraction"] >= 0.95
