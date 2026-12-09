@@ -7,6 +7,7 @@ from shapely.geometry import Polygon
 
 from tiling import (
     covered_mask,
+    in_bounds_fractions,
     make_grid,
     pick_level,
     read_view,
@@ -73,6 +74,13 @@ def test_invalid_scale_or_calibration_is_rejected() -> None:
         grid(scale=0)
     with pytest.raises(ValueError):
         grid(um=(0.0, 1.0))
+
+
+def test_interior_tiles_are_exactly_in_bounds_despite_noninteger_footprints() -> None:
+    g = grid(slide=(97792, 219648), um=(0.243094, 0.243094), tile=256, stride=256, scale=0.5)
+    f = in_bounds_fractions(g)
+    assert (f[:-1, :-1] == 1.0).all()  # only the last row and column hang off the slide
+    assert 0 < f[-1, -1] < 1 and 0 < f[0, -1] < 1
 
 
 # --- tissue filtering ------------------------------------------------------------------------

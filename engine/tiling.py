@@ -128,8 +128,8 @@ def in_bounds_fractions(grid: Grid) -> np.ndarray:
     xs, ys = _starts(grid)
     w0, h0 = grid.slide_size
     fx, fy = grid.footprint
-    inside_x = (np.clip(xs + fx, 0, w0) - np.clip(xs, 0, w0)) / fx
-    inside_y = (np.clip(ys + fy, 0, h0) - np.clip(ys, 0, h0)) / fy
+    inside_x = np.where(xs + fx <= w0 + EPS, 1.0, (np.clip(xs + fx, 0, w0) - xs) / fx)
+    inside_y = np.where(ys + fy <= h0 + EPS, 1.0, (np.clip(ys + fy, 0, h0) - ys) / fy)
     return inside_y[:, None] * inside_x[None, :]
 
 
