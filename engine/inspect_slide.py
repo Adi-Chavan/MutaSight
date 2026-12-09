@@ -21,10 +21,12 @@ import PIL
 
 from wsi import (
     DEFAULT_MAX_SOURCE_PIXELS,
+    CalibrationError,
     InspectionError,
     PreviewUnsupportedError,
     calibration_from_properties,
     make_preview,
+    resolve_calibration,
     sha256,
 )
 
@@ -37,6 +39,13 @@ class InspectionResult:
     json_path: Path
     preview_path: Path | None
     report: dict
+
+
+def _resolved_calibration(props: dict[str, str], sizes: list[tuple[int, int]]) -> dict:
+    try:
+        return {"status": "resolved", **resolve_calibration(props, sizes)}
+    except CalibrationError as e:
+        return {"status": "unresolved", "reason": str(e)}
 
 
 def inspect_slide(
@@ -78,6 +87,7 @@ def inspect_slide(
                 for i, (w, h) in enumerate(sizes)
             ],
             "calibration": calibration_from_properties(props),
+            "calibration_resolution": _resolved_calibration(props, sizes),
             "properties": props,
             "associated_images": sorted(slide.associated_images.keys()),
             "coordinate_frame": (

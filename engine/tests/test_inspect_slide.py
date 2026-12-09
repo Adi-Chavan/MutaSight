@@ -199,6 +199,10 @@ def test_inspects_synthetic_slide(make_slide, tmp_path: Path) -> None:
     assert [lv["reported_downsample"] for lv in report["levels"]] == [1.0, 2.0, 4.0]
     assert report["calibration"]["x"]["um_per_pixel"] == pytest.approx(0.5)
     assert report["calibration"]["y"]["um_per_pixel"] == pytest.approx(0.25)
+    resolved = report["calibration_resolution"]
+    assert resolved["status"] == "resolved"
+    assert resolved["um_per_pixel_x"] == pytest.approx(0.5)
+    assert resolved["um_per_pixel_y"] == pytest.approx(0.25)
 
     preview = report["preview"]
     assert preview["status"] == "ok"
@@ -217,6 +221,8 @@ def test_missing_calibration_is_explicit_and_inspection_still_works(make_slide, 
     report = json.loads(result.json_path.read_text())
     assert report["calibration"]["x"]["status"] == "unavailable"
     assert report["calibration"]["x"]["um_per_pixel"] is None
+    assert report["calibration_resolution"]["status"] == "unresolved"
+    assert "no level-0 calibration" in report["calibration_resolution"]["reason"]
     assert report["preview"]["status"] == "ok"
 
 

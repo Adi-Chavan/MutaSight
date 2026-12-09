@@ -25,6 +25,10 @@ class PreviewUnsupportedError(Exception):
     """A preview cannot be produced within the requested limits."""
 
 
+class CalibrationError(Exception):
+    """No trustworthy level-0 calibration can be resolved from the metadata."""
+
+
 # --- calibration -----------------------------------------------------------------------------
 
 
@@ -89,13 +93,127 @@ def calibration_from_properties(props: dict[str, str]) -> dict[str, dict]:
     return result
 
 
+PRIMARY_DICOM = "philips.DICOM_PIXEL_SPACING"  # top-level (level-0) spacing, millimetres
+LEVEL0_REPRESENTATION = "philips.PIIM_PIXEL_DATA_REPRESENTATION_SEQUENCE[0]"
+# Two spacings for the same level-0 image should differ by metadata rounding, not by a factor.
+MAX_ALTERNATIVE_DIFFERENCE = 0.02
+CALIBRATION_RATIONALE = (
+    "openslide.mpp is the reader's own interpretation of the level-0 spacing, and for Philips "
+    "slides it equals the top-level DICOM_PIXEL_SPACING (millimetres, row = Y, column = X). "
+    "Other metadata values for the same level are kept as alternatives with their difference. "
+    "No dataset-wide constant is used, and CAMELYON16 documents no exact pixel size."
+)
+
+
+def _dicom_um(text: str) -> tuple[float, float] | None:
+    """(x, y) micrometres per pixel from a DICOM PixelSpacing string in millimetres."""
+    parts = text.replace('"', " ").split()
+    if len(parts) != 2:
+        return None
+    row, col = (_positive_float(p) for p in parts)
+    return None if row is None or col is None else (col * 1000, row * 1000)
+
+
+def resolve_calibration(props: dict[str, str], level_sizes: list[tuple[int, int]]) -> dict:
+    """The level-0 spacing to use, with the evidence behind it. Raises CalibrationError.
+
+    Adopts openslide.mpp. If the top-level Philips spacing is present it must agree with it
+    (this verifies the mm to um conversion and the X/Y order). The Philips level-0 pyramid
+    representation is kept as an alternative, with its difference, when it describes the same
+    pixel dimensions as level 0.
+    """
+    primary = []
+    for axis in "xy":
+        value = _positive_float(props.get(f"openslide.mpp-{axis}", ""))
+        if value is None:
+            raise CalibrationError(
+                f"no level-0 calibration: openslide.mpp-{axis} is missing or invalid"
+            )
+        primary.append(value)
+    x, y = primary
+    source = "openslide.mpp-x/y"
+
+    checks: dict[str, bool | None] = {
+        "dicom_spacing_matches_openslide_mpp": None,
+        "alternative_describes_level0": None,
+    }
+    if PRIMARY_DICOM in props:
+        dicom = _dicom_um(props[PRIMARY_DICOM])
+        if dicom is None or not all(
+            math.isclose(a, b, rel_tol=CALIBRATION_REL_TOLERANCE)
+            for a, b in zip(dicom, (x, y), strict=True)
+        ):
+            raise CalibrationError(
+                f"{PRIMARY_DICOM} and openslide.mpp disagree or are invalid: "
+                f"{props[PRIMARY_DICOM]!r} vs ({x}, {y}) um"
+            )
+        checks["dicom_spacing_matches_openslide_mpp"] = True
+        source = f"openslide.mpp-x/y (equal to {PRIMARY_DICOM})"
+
+    alternatives = []
+    alt_key = f"{LEVEL0_REPRESENTATION}.DICOM_PIXEL_SPACING"
+    if alt_key in props:
+        alt = _dicom_um(props[alt_key])
+        if alt is None:
+            raise CalibrationError(f"{alt_key} is invalid: {props[alt_key]!r}")
+        w0, h0 = level_sizes[0]
+        columns = props.get(f"{LEVEL0_REPRESENTATION}.PIIM_PIXEL_DATA_REPRESENTATION_COLUMNS")
+        rows = props.get(f"{LEVEL0_REPRESENTATION}.PIIM_PIXEL_DATA_REPRESENTATION_ROWS")
+        if columns is not None and rows is not None:
+            checks["alternative_describes_level0"] = (columns, rows) == (str(w0), str(h0))
+        diff = (alt[0] / x - 1, alt[1] / y - 1)
+        if checks["alternative_describes_level0"] is not False and max(map(abs, diff)) > (
+            MAX_ALTERNATIVE_DIFFERENCE
+        ):
+            raise CalibrationError(
+                f"discrepancy between sources is too large to resolve: "
+                f"{alt_key} gives ({alt[0]}, {alt[1]}) um, openslide.mpp gives ({x}, {y}) um"
+            )
+        alternatives.append(
+            {
+                "source": alt_key,
+                "um_per_pixel_x": alt[0],
+                "um_per_pixel_y": alt[1],
+                "relative_difference_x": diff[0],
+                "relative_difference_y": diff[1],
+            }
+        )
+
+    worst = max(
+        (
+            abs(d)
+            for a in alternatives
+            for d in (a["relative_difference_x"], a["relative_difference_y"])
+        ),
+        default=0.0,
+    )
+    return {
+        "um_per_pixel_x": x,
+        "um_per_pixel_y": y,
+        "level": 0,
+        "source": source,
+        "alternatives": alternatives,
+        "discrepancy": {"max_relative_difference": worst, "limit": MAX_ALTERNATIVE_DIFFERENCE},
+        "checks": checks,
+        "rationale": CALIBRATION_RATIONALE,
+    }
+
+
+def level_um_per_pixel(
+    calibration: dict, level_sizes: list[tuple[int, int]], level: int
+) -> tuple[float, float]:
+    """Per-axis spacing of a stored level: the level-0 value times that level's downsample."""
+    sx, sy = level_scale(level_sizes, level)
+    return calibration["um_per_pixel_x"] * sx, calibration["um_per_pixel_y"] * sy
+
+
 # --- geometry --------------------------------------------------------------------------------
 #
 # Everything is anchored in level-0 pixel coordinates (floats). A pixel (i, j) of a level with
 # downsample (sx, sy) covers the half-open level-0 rectangle [i*sx, (i+1)*sx) x [j*sy, (j+1)*sy)
 # and its centre is ((i + 0.5)*sx, (j + 0.5)*sy). Integers appear only when reading pixels.
 
-_EPS = 1e-9  # absorbs float noise so a footprint computed from integers reads back the same
+EPS = 1e-9  # absorbs float noise so a footprint computed from integers reads back the same
 
 
 @dataclass(frozen=True)
@@ -138,10 +256,10 @@ def plan_read(
 ) -> ReadWindow:
     """Smallest whole-pixel window of a level that covers `window`, clipped to the level."""
     w, h = level_size
-    x0 = max(0, math.floor(window.x0 / scale_x + _EPS))
-    y0 = max(0, math.floor(window.y0 / scale_y + _EPS))
-    x1 = min(w, math.ceil(window.x1 / scale_x - _EPS))
-    y1 = min(h, math.ceil(window.y1 / scale_y - _EPS))
+    x0 = max(0, math.floor(window.x0 / scale_x + EPS))
+    y0 = max(0, math.floor(window.y0 / scale_y + EPS))
+    x1 = min(w, math.ceil(window.x1 / scale_x - EPS))
+    y1 = min(h, math.ceil(window.y1 / scale_y - EPS))
     if x1 <= x0 or y1 <= y0:
         raise ValueError(f"{window} is outside the level ({w}x{h} pixels)")
     return x0, y0, x1 - x0, y1 - y0
