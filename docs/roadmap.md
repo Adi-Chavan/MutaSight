@@ -2,7 +2,7 @@
 
 ## 1. WSI inspection
 
-**Status:** Implemented, pending maintainer review. `python engine/inspect_slide.py SLIDE [--out-dir DIR]` (one file, `engine/inspect_slide.py`) writes the JSON and PNG. 30 unit and CLI tests pass on synthetic pyramids. The fixtures `tumor_002.tif` (with `tumor_002.xml`) and `normal_004.tif` were downloaded to the Git-ignored `data/fixtures/` and match the official CAMELYON16 MD5 list. Run `pytest -m real_slide -s` to repeat the real-slide runs.
+**Status:** Implemented, pending maintainer review. `python engine/inspect_slide.py SLIDE [--out-dir DIR]` (`engine/inspect_slide.py`, shared helpers in `engine/wsi.py`) writes the JSON and PNG. 30 unit and CLI tests pass on synthetic pyramids. The fixtures `tumor_002.tif` (with `tumor_002.xml`) and `normal_004.tif` were downloaded to the Git-ignored `data/fixtures/` and match the official CAMELYON16 MD5 list. Run `pytest -m real_slide -s` to repeat the real-slide runs.
 
 **Real-slide results (local CPU, Python 3.14.10, OpenSlide 4.0.1, 7 GB RAM laptop):**
 

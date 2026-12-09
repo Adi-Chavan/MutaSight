@@ -7,12 +7,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from inspect_slide import (
+from inspect_slide import inspect_slide, main
+from wsi import (
     InspectionError,
     PreviewUnsupportedError,
     calibration_from_properties,
-    inspect_slide,
-    main,
     make_preview,
     plan_preview,
 )
