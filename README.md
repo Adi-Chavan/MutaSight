@@ -25,7 +25,7 @@ The planned Python engine reads slide pyramids and produces spatially aligned ti
 | [docs/](docs/) | [Architecture](docs/architecture.md), [decisions](docs/decisions.md), and [roadmap](docs/roadmap.md). |
 | [AGENTS.md](AGENTS.md) | Coding agent instructions. |
 
-The CPU slide inspector (`python -m mutasight inspect SLIDE --out-dir DIR`, after `pip install -e . pytest ruff tifffile` in `venv/`) is implemented and verified on both fixtures, pending review. Run the unit tests with `pytest` and the real-slide checks with `pytest -m real_slide -s`. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
+The CPU slide inspector (`python engine/inspect_slide.py SLIDE`, output in `data/inspection/`; dev tools: `pip install pytest ruff tifffile` in `venv/`) is implemented and verified on both fixtures, pending review. Run the unit tests with `pytest` and the real-slide checks with `pytest -m real_slide -s`. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
 
 ## Development setup
 

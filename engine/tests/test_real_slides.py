@@ -20,7 +20,8 @@ def test_real_slide_inspection(name: str, tmp_path: Path) -> None:
     slide = FIXTURES / f"{name}.tif"
     if not slide.is_file():
         pytest.skip(f"fixture missing: {slide}")
-    cmd = [sys.executable, "-m", "mutasight", "inspect", str(slide), "--out-dir", str(tmp_path)]
+    script = Path(__file__).resolve().parents[1] / "inspect_slide.py"
+    cmd = [sys.executable, str(script), str(slide), "--out-dir", str(tmp_path)]
     start = time.perf_counter()
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     elapsed = time.perf_counter() - start
@@ -28,7 +29,7 @@ def test_real_slide_inspection(name: str, tmp_path: Path) -> None:
     report = json.loads((tmp_path / f"{name}.inspection.json").read_text())
     child_peak_mb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
     print(
-        f"\n{name}: cmd={' '.join(cmd[1:4])} ... preview level {report['preview']['level']} "
+        f"\n{name}: preview level {report['preview']['level']} "
         f"{report['preview']['width']}x{report['preview']['height']} "
         f"wall={elapsed:.1f}s reported_peak_rss={report['run']['peak_rss_mb']:.0f}MB "
         f"(children max {child_peak_mb:.0f}MB) "
