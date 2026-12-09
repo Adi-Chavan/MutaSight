@@ -6,6 +6,7 @@ import pytest
 from shapely.geometry import Polygon
 
 from tiling import (
+    covered_mask,
     make_grid,
     pick_level,
     read_view,
@@ -104,6 +105,20 @@ def test_edge_tile_counts_missing_area_as_not_tissue() -> None:
     f = tissue_fractions(g, mask, 10.0, 10.0)
     assert f[0, 9] == 1.0
     assert f[0, 10] == pytest.approx(0.5)  # half of this tile hangs off the slide
+
+
+def test_covered_mask_marks_exactly_the_kept_footprints() -> None:
+    g = grid()
+    kept = np.zeros((g.ny, g.nx), dtype=bool)
+    kept[2:4, 3:6] = True
+    covered = covered_mask(g, kept, (80, 100), 10.0, 10.0)
+    assert (covered == mask_with_block()).all()
+
+
+def test_covered_mask_does_not_double_count_overlapping_tiles() -> None:
+    g = grid(tile=100, stride=50)
+    covered = covered_mask(g, np.ones((g.ny, g.nx), dtype=bool), (80, 100), 10.0, 10.0)
+    assert covered.all()
 
 
 def select(g, fractions, min_tissue=0.5, boundary="pad", scales=(1.0,)):

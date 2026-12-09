@@ -16,22 +16,54 @@ Conventions
   pixels inside the slide are white too but stay valid, as in the preview.
 """
 
+import argparse
+import csv
+import json
 import math
+import platform
+import resource
+import sys
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
+import openslide
 import shapely
+from PIL import Image
 
+from annotations import AnnotationError, load_asap_xml, tumor_lesions
+from tissue import CLOSE_PIXELS, MIN_OBJECT_PIXELS, MIN_SATURATION, detect_tissue
 from wsi import (
     CALIBRATION_REL_TOLERANCE,
+    DEFAULT_MAX_SOURCE_PIXELS,
     EPS,
+    CalibrationError,
+    InspectionError,
+    PreviewUnsupportedError,
     Window,
     level_scale,
+    make_preview,
+    resolve_calibration,
 )
 
 DEFAULT_MAX_READ_PIXELS = 16_000_000
 BOUNDARY_POLICIES = ("pad", "drop")
+
+# Provisional defaults (docs/decisions.md: final tile size, scales, stride and thresholds are
+# deferred until measured). 0.5 um/px is about 20x, then 4x steps of context.
+DEFAULT_TILE_SIZE = 256
+DEFAULT_SCALES = "0.5,2,8"
+DEFAULT_MIN_TISSUE = 0.1
+DEFAULT_READ_TILES = "64"
+OVERLAY_MAX_SIDE = 1400
+
+EXIT_BAD_INPUT = 2
+EXIT_PREVIEW_UNSUPPORTED = 3
+EXIT_NO_TILES = 4
+EXIT_CALIBRATION = 5
 
 
 # --- grid ------------------------------------------------------------------------------------
@@ -101,6 +133,13 @@ def in_bounds_fractions(grid: Grid) -> np.ndarray:
     return inside_y[:, None] * inside_x[None, :]
 
 
+def _mask_spans(starts: np.ndarray, size: float, scale: float, limit: int):
+    """Mask-pixel index ranges covering [start, start + size): unclipped lo/hi, clipped lo/hi."""
+    lo = np.floor(starts / scale + EPS).astype(np.int64)
+    hi = np.ceil((starts + size) / scale - EPS).astype(np.int64)
+    return lo, hi, np.clip(lo, 0, limit), np.clip(hi, 0, limit)
+
+
 def tissue_fractions(grid: Grid, tissue: np.ndarray, scale_x: float, scale_y: float) -> np.ndarray:
     """Share of each tile's footprint on the tissue mask, shape (ny, nx).
 
@@ -110,14 +149,8 @@ def tissue_fractions(grid: Grid, tissue: np.ndarray, scale_x: float, scale_y: fl
     """
     mask_h, mask_w = tissue.shape
     xs, ys = _starts(grid)
-
-    def spans(starts: np.ndarray, size: float, scale: float, limit: int):
-        lo = np.floor(starts / scale + EPS).astype(np.int64)
-        hi = np.ceil((starts + size) / scale - EPS).astype(np.int64)
-        return lo, hi, np.clip(lo, 0, limit), np.clip(hi, 0, limit)
-
-    lx, hx, cx0, cx1 = spans(xs, grid.footprint[0], scale_x, mask_w)
-    ly, hy, cy0, cy1 = spans(ys, grid.footprint[1], scale_y, mask_h)
+    lx, hx, cx0, cx1 = _mask_spans(xs, grid.footprint[0], scale_x, mask_w)
+    ly, hy, cy0, cy1 = _mask_spans(ys, grid.footprint[1], scale_y, mask_h)
     table = np.zeros((mask_h + 1, mask_w + 1), dtype=np.int32)  # summed-area table
     table[1:, 1:] = tissue.astype(np.int32).cumsum(0).cumsum(1)
     inside = (
@@ -128,6 +161,34 @@ def tissue_fractions(grid: Grid, tissue: np.ndarray, scale_x: float, scale_y: fl
     )
     full_area = (hy - ly)[:, None] * (hx - lx)[None, :]
     return inside / full_area
+
+
+def covered_mask(
+    grid: Grid, kept: np.ndarray, shape: tuple[int, int], scale_x: float, scale_y: float
+) -> np.ndarray:
+    """Mask-grid pixels touched by at least one kept tile footprint."""
+    h, w = shape
+    xs, ys = _starts(grid)
+    _, _, cx0, cx1 = _mask_spans(xs, grid.footprint[0], scale_x, w)
+    _, _, cy0, cy1 = _mask_spans(ys, grid.footprint[1], scale_y, h)
+    j, i = np.nonzero(kept)
+    diff = np.zeros((h + 1, w + 1), dtype=np.int32)  # 2-D difference array
+    np.add.at(diff, (cy0[j], cx0[i]), 1)
+    np.add.at(diff, (cy0[j], cx1[i]), -1)
+    np.add.at(diff, (cy1[j], cx0[i]), -1)
+    np.add.at(diff, (cy1[j], cx1[i]), 1)
+    return diff.cumsum(0).cumsum(1)[:h, :w] > 0
+
+
+def scales_in_bounds(grid: Grid, scales: tuple[float, ...]) -> np.ndarray:
+    """Boolean (ny, nx): the view at every scale lies entirely on the slide."""
+    fov_x, fov_y = grid.fov(max(scales))
+    w0, h0 = grid.slide_size
+    cx = np.arange(grid.nx) * grid.step[0] + grid.footprint[0] / 2
+    cy = np.arange(grid.ny) * grid.step[1] + grid.footprint[1] / 2
+    fits_x = (cx - fov_x / 2 >= -EPS) & (cx + fov_x / 2 <= w0 + EPS)
+    fits_y = (cy - fov_y / 2 >= -EPS) & (cy + fov_y / 2 <= h0 + EPS)
+    return fits_y[:, None] & fits_x[None, :]
 
 
 def select_tiles(
@@ -148,13 +209,7 @@ def select_tiles(
         raise ValueError("min_tissue must be positive, or empty tiles would be kept")
     kept = fractions >= min_tissue
     if boundary == "drop":
-        fov_x, fov_y = grid.fov(max(scales))
-        w0, h0 = grid.slide_size
-        cx = np.arange(grid.nx) * grid.step[0] + grid.footprint[0] / 2
-        cy = np.arange(grid.ny) * grid.step[1] + grid.footprint[1] / 2
-        fits_x = (cx - fov_x / 2 >= -EPS) & (cx + fov_x / 2 <= w0 + EPS)
-        fits_y = (cy - fov_y / 2 >= -EPS) & (cy + fov_y / 2 <= h0 + EPS)
-        kept &= fits_y[:, None] & fits_x[None, :]
+        kept &= scales_in_bounds(grid, scales)
     return kept
 
 
@@ -309,3 +364,347 @@ def read_view(
     sampled = cv2.remap(source, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     image[valid] = sampled[valid]
     return image, valid, level
+
+
+# --- command ---------------------------------------------------------------------------------
+
+MANIFEST_COLUMNS = (
+    "tile_id",
+    "grid_i",
+    "grid_j",
+    "x0",
+    "y0",
+    "x1",
+    "y1",
+    "center_x",
+    "center_y",
+    "tissue_fraction",
+    "in_bounds_fraction",
+    "all_scales_in_bounds",
+    "tumor_area_fraction",
+)
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an integer") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be positive, got {value}")
+    return value
+
+
+def _scales(text: str) -> tuple[float, ...]:
+    try:
+        values = tuple(float(v) for v in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a comma-separated list of numbers"
+        ) from None
+    if not all(math.isfinite(v) and v > 0 for v in values):
+        raise argparse.ArgumentTypeError("scales must be positive and finite")
+    if any(b <= a for a, b in zip(values, values[1:], strict=False)):
+        raise argparse.ArgumentTypeError("scales must be strictly increasing (finest first)")
+    return values
+
+
+def _fraction(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not 0 < value <= 1:
+        raise argparse.ArgumentTypeError(f"must be in (0, 1], got {value}")
+    return value
+
+
+def _read_count(text: str) -> int | None:
+    """Number of tiles to read for the benchmark; None means all of them."""
+    if text == "all":
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a number or 'all'") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError("must not be negative")
+    return value
+
+
+def _peak_rss_mb() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # Linux reports KiB
+
+
+def _benchmark_reads(slide, grid, kept, scales, um, count, max_read_pixels) -> dict:  # noqa: ANN001
+    """Time multi-scale reads of an evenly spaced, deterministic subset of kept tiles."""
+    js, is_ = np.nonzero(kept)
+    total = len(js)
+    if total == 0 or count == 0:
+        return {"tiles_read": 0, "all_tiles": False, "scales": len(scales)}
+    pick = (
+        np.arange(total)
+        if count is None or count >= total
+        else np.unique(np.linspace(0, total - 1, count).round().astype(int))
+    )
+    start = time.perf_counter()
+    for k in pick:
+        center = grid.center(int(is_[k]), int(js[k]))
+        for scale in scales:
+            read_view(slide, center, grid.tile_size, scale, um, max_read_pixels)
+    seconds = time.perf_counter() - start
+    mean_ms = seconds / len(pick) * 1000
+    return {
+        "tiles_read": int(len(pick)),
+        "all_tiles": bool(len(pick) == total),
+        "scales": len(scales),
+        "seconds_total": seconds,
+        "ms_per_tile_mean": mean_ms,
+        "estimated_seconds_all_tiles": mean_ms / 1000 * total,
+        "peak_rss_mb_after_reads": _peak_rss_mb(),
+    }
+
+
+def _save_overlay(rgb, kept, grid, mask_plan, lesions, lesion_summary, path: Path) -> None:  # noqa: ANN001
+    factor = min(1.0, OVERLAY_MAX_SIDE / max(rgb.shape[:2]))
+    size = (round(rgb.shape[1] * factor), round(rgb.shape[0] * factor))
+    small = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+    k = factor / mask_plan.scale_x, factor / mask_plan.scale_y  # level-0 px to overlay px
+    for j, i in zip(*np.nonzero(kept), strict=True):
+        w = grid.window(int(i), int(j))
+        cv2.rectangle(
+            small,
+            (round(w.x0 * k[0]), round(w.y0 * k[1])),
+            (round(w.x1 * k[0]) - 1, round(w.y1 * k[1]) - 1),
+            (0, 160, 0),
+            1,
+        )
+    for lesion, info in zip(lesions, lesion_summary["per_lesion"], strict=True):
+        colour = (255, 0, 0) if info["tiles_kept"] else (255, 0, 255)  # magenta: missed
+        pts = np.array([(x * k[0], y * k[1]) for x, y in lesion.exterior.coords], dtype=np.int32)
+        cv2.polylines(small, [pts], True, colour, 1)
+        cx, cy = lesion.centroid.x * k[0], lesion.centroid.y * k[1]
+        cv2.circle(small, (round(cx), round(cy)), 14, colour, 2)
+    Image.fromarray(small).save(path)
+
+
+def process(args: argparse.Namespace) -> tuple[int, dict]:
+    start = time.perf_counter()
+    stages: dict[str, float] = {}
+    annotations = load_asap_xml(args.annotation) if args.annotation else []
+    try:
+        slide = openslide.OpenSlide(str(args.slide))
+    except (openslide.OpenSlideError, OSError) as e:
+        raise InspectionError(f"{args.slide.name} is not a supported slide: {e}") from e
+
+    with slide:
+        w0, h0 = slide.dimensions
+        sizes = list(slide.level_dimensions)
+        try:
+            calibration = resolve_calibration(dict(slide.properties), sizes)
+        except CalibrationError as e:
+            return EXIT_CALIBRATION, {"status": "calibration_unresolved", "reason": str(e)}
+        um = (calibration["um_per_pixel_x"], calibration["um_per_pixel_y"])
+        try:
+            pick_level(sizes, um, args.scales[0])  # the finest scale must not beat native
+        except ValueError as e:
+            raise InspectionError(str(e)) from e
+
+        t = time.perf_counter()
+        try:
+            image, plan = make_preview(slide, args.max_source_pixels)
+        except PreviewUnsupportedError as e:
+            return EXIT_PREVIEW_UNSUPPORTED, {"status": "preview_unsupported", "reason": str(e)}
+        rgb = np.asarray(image)
+        tissue = detect_tissue(rgb)
+        stages["preview_and_tissue"] = time.perf_counter() - t
+        peak_after_tissue = _peak_rss_mb()
+
+        t = time.perf_counter()
+        grid = make_grid((w0, h0), um, args.tile_size, args.stride, args.scales[0])
+        fractions = tissue_fractions(grid, tissue, plan.scale_x, plan.scale_y)
+        passed = fractions >= args.min_tissue
+        kept = select_tiles(grid, fractions, args.min_tissue, args.boundary, args.scales)
+        bounds = in_bounds_fractions(grid)
+        all_in = scales_in_bounds(grid, args.scales)
+        stages["grid_and_selection"] = time.perf_counter() - t
+
+        t = time.perf_counter()
+        lesions, retention, tile_tumor = [], None, {}
+        if annotations:
+            lesions = tumor_lesions(annotations)
+            retention, tile_tumor = tumor_retention(lesions, grid, kept)
+        stages["retention"] = time.perf_counter() - t
+
+        n_kept = int(kept.sum())
+        reads = _benchmark_reads(
+            slide, grid, kept, args.scales, um, args.read_tiles, args.max_read_pixels
+        )
+
+    covered = covered_mask(grid, kept, tissue.shape, plan.scale_x, plan.scale_y)
+    tissue_px = int(tissue.sum())
+    cells = grid.nx * grid.ny
+    report = {
+        "schema_version": 1,
+        "status": "ok" if n_kept else "no_tiles",
+        "slide": {"file_name": args.slide.name, "width": w0, "height": h0},
+        "annotation_file": args.annotation.name if args.annotation else None,
+        "parameters": {
+            "tile_size": args.tile_size,
+            "stride": args.stride,
+            "scales_um": list(args.scales),
+            "min_tissue": args.min_tissue,
+            "boundary": args.boundary,
+            "max_source_pixels": args.max_source_pixels,
+            "max_read_pixels": args.max_read_pixels,
+            "tissue_mask": {
+                "min_saturation": MIN_SATURATION,
+                "close_pixels": CLOSE_PIXELS,
+                "min_object_pixels": MIN_OBJECT_PIXELS,
+            },
+        },
+        "calibration": calibration,
+        "coordinate_frame": "level 0, origin upper-left, X right, Y down; footprints are half-open",
+        "grid": {
+            "nx": grid.nx,
+            "ny": grid.ny,
+            "cells_total": cells,
+            "primary_scale_um": args.scales[0],
+            "footprint_level0": list(grid.footprint),
+            "step_level0": list(grid.step),
+        },
+        "mask": {
+            "level": plan.level,
+            "width": plan.width,
+            "height": plan.height,
+            "transform": {"scale_x": plan.scale_x, "scale_y": plan.scale_y},
+        },
+        "tissue": {
+            "pixels_on_mask_grid": tissue_px,
+            "fraction_of_slide": tissue_px / tissue.size,
+            "covered_by_kept_tiles_fraction": (
+                float((covered & tissue).sum() / tissue_px) if tissue_px else None
+            ),
+        },
+        "tiles": {
+            "kept": n_kept,
+            "kept_fraction_of_cells": n_kept / cells,
+            "rejected_by_tissue": int((~passed).sum()),
+            "rejected_by_boundary": int((passed & ~kept).sum()),
+            "kept_with_padding": int((kept & (bounds < 1)).sum()),
+            "kept_with_padded_scale": int((kept & ~all_in).sum()),
+            "slide_area_covered_fraction": float(covered.mean()),
+            "primary_pixels_per_tile": args.tile_size**2,
+            "scales_per_tile": len(args.scales),
+        },
+        "benchmark": {"stage_seconds": stages, "peak_rss_mb_after_tissue": peak_after_tissue},
+    }
+    report["benchmark"]["reads"] = reads
+    if retention is not None:
+        report["tumor_retention"] = retention
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    stem = args.slide.stem
+    with (args.out_dir / f"{stem}.tiles.csv").open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(MANIFEST_COLUMNS)
+        for j, i in zip(*np.nonzero(kept), strict=True):
+            i, j = int(i), int(j)
+            w = grid.window(i, j)
+            cx, cy = grid.center(i, j)
+            tumor = tile_tumor.get((i, j))
+            writer.writerow(
+                [
+                    f"{i}_{j}",
+                    i,
+                    j,
+                    w.x0,
+                    w.y0,
+                    w.x1,
+                    w.y1,
+                    cx,
+                    cy,
+                    float(fractions[j, i]),
+                    float(bounds[j, i]),
+                    bool(all_in[j, i]),
+                    "" if not annotations else float(tumor or 0.0),
+                ]
+            )
+    report["manifest"] = f"{stem}.tiles.csv"
+    _save_overlay(
+        rgb,
+        kept,
+        grid,
+        plan,
+        lesions,
+        retention or {"per_lesion": []},
+        args.out_dir / f"{stem}.tiles_overlay.png",
+    )
+    report["run"] = {
+        "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+        "elapsed_seconds": time.perf_counter() - start,
+        "peak_rss_mb": _peak_rss_mb(),
+        "software": {
+            "python": platform.python_version(),
+            "openslide_python": openslide.__version__,
+            "openslide_library": openslide.__library_version__,
+            "numpy": np.__version__,
+            "opencv": cv2.__version__,
+            "shapely": shapely.__version__,
+        },
+    }
+    (args.out_dir / f"{stem}.tiles.json").write_text(json.dumps(report, indent=2) + "\n")
+    return (0 if n_kept else EXIT_NO_TILES), report
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Tile a slide: grid, tissue filter, retention.")
+    parser.add_argument("slide", type=Path)
+    parser.add_argument("--annotation", type=Path, default=None, help="ASAP XML, for retention")
+    parser.add_argument("--out-dir", type=Path, default=Path("data/tiles"))
+    parser.add_argument("--tile-size", type=_positive_int, default=DEFAULT_TILE_SIZE)
+    parser.add_argument("--stride", type=_positive_int, default=None, help="default: tile size")
+    parser.add_argument(
+        "--scales",
+        type=_scales,
+        default=_scales(DEFAULT_SCALES),
+        help="um/px of each view, finest first; the first defines the grid (default 0.5,2,8)",
+    )
+    parser.add_argument("--min-tissue", type=_fraction, default=DEFAULT_MIN_TISSUE)
+    parser.add_argument("--boundary", choices=BOUNDARY_POLICIES, default="pad")
+    parser.add_argument(
+        "--read-tiles",
+        type=_read_count,
+        default=_read_count(DEFAULT_READ_TILES),
+        help="tiles to read for the benchmark: a number, 0, or 'all'",
+    )
+    parser.add_argument("--max-source-pixels", type=int, default=DEFAULT_MAX_SOURCE_PIXELS)
+    parser.add_argument("--max-read-pixels", type=int, default=DEFAULT_MAX_READ_PIXELS)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:  # argparse exits on bad input; report the code instead
+        return int(e.code or 0)
+    args.stride = args.stride or args.tile_size
+    if not args.slide.is_file():
+        print(f"error: {args.slide} does not exist or is not a file", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    try:
+        code, report = process(args)
+    except (AnnotationError, InspectionError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return EXIT_BAD_INPUT
+    if code in (EXIT_CALIBRATION, EXIT_PREVIEW_UNSUPPORTED):
+        print(f"error: {report['status'].replace('_', ' ')}: {report['reason']}", file=sys.stderr)
+        return code
+    summary = {k: report[k] for k in ("tissue", "tiles", "tumor_retention") if k in report}
+    summary["tumor_retention"] = {
+        k: v for k, v in summary.get("tumor_retention", {}).items() if k != "per_lesion"
+    } or None
+    print(json.dumps({k: v for k, v in summary.items() if v is not None}, indent=2))
+    if code == EXIT_NO_TILES:
+        print("error: no tiles passed the tissue filter", file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
