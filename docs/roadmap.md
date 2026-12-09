@@ -2,7 +2,16 @@
 
 ## 1. WSI inspection
 
-**Status:** Next. The engine has no code, and the fixtures are absent from the workspace. The existing Python environment imports OpenSlide, its native library, and Pillow. Real-slide reads and performance remain unverified.
+**Status:** Implemented, pending maintainer review. `python -m mutasight inspect SLIDE --out-dir DIR` is in `engine/`. 30 unit and CLI tests pass on synthetic pyramids. The fixtures `tumor_002.tif` (with `tumor_002.xml`) and `normal_004.tif` were downloaded to the Git-ignored `data/fixtures/` and match the official CAMELYON16 MD5 list. Run `pytest -m real_slide -s` to repeat the real-slide runs.
+
+**Real-slide results (local CPU, Python 3.14.10, OpenSlide 4.0.1, 7 GB RAM laptop):**
+
+| Slide | Levels | Level 0 | Preview (level 5, default 25M-pixel cap) | Wall time | Peak RSS |
+| --- | --- | --- | --- | --- | --- |
+| `tumor_002` | 10 | 97,792 × 219,648 | 3,056 × 6,864 from 3,056 × 6,864 decoded | 2.9 s | 247 MB |
+| `normal_004` | 10 | 96,256 × 218,624 | 3,008 × 6,832 from 3,008 × 6,832 decoded | 2.1 s | 243 MB |
+
+Both previews were inspected by eye and show tissue on glass with scanner-edge artifacts. A level-0 window read at the mapped coordinates best matched the preview at zero shift on both slides. Both slides report **conflicting calibration**: `openslide.mpp` and `philips.DICOM_PIXEL_SPACING` give 0.243094 µm, and the Philips level-0 representation gives 0.243902 µm (0.3% apart). The tool reports no spacing for them. Each slide's `normal`/`tumor` identity rests on its dataset name only, since masks have not been checked. Not yet tested: other scanner formats, and slides with missing calibration (covered by synthetic tests only).
 
 **Objective:** Deliver one standalone CPU command that inspects a single slide and produces portable metadata and a bounded RGB preview.
 

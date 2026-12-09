@@ -25,7 +25,7 @@ The planned Python engine reads slide pyramids and produces spatially aligned ti
 | [docs/](docs/) | [Architecture](docs/architecture.md), [decisions](docs/decisions.md), and [roadmap](docs/roadmap.md). |
 | [AGENTS.md](AGENTS.md) | Coding agent instructions. |
 
-The CPU slide inspector is the next implementation milestone. Fixture acquisition and real-slide verification are pending. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
+The CPU slide inspector (`python -m mutasight inspect SLIDE --out-dir DIR`, set up with `uv sync`) is implemented and verified on both fixtures, pending review. Run the unit tests with `uv run pytest` and the real-slide checks with `uv run pytest -m real_slide -s`. See the [acceptance criteria](docs/roadmap.md#1-wsi-inspection).
 
 ## Development setup
 
