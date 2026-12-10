@@ -4,12 +4,13 @@ How to set up and use the slide-processing engine in `engine/`. It runs on CPU, 
 
 ## What it does today
 
-A whole-slide image (WSI) is a gigapixel microscope picture stored as a stack of the same image at several zoom levels (a pyramid). The engine currently does four things, each as a separate command:
+A whole-slide image (WSI) is a gigapixel microscope picture stored as a stack of the same image at several zoom levels (a pyramid). The engine currently does five things, each as a separate command:
 
 1. **Inspect** a slide: write its metadata and a small preview picture.
 2. **Check an annotation**: draw a dataset's hand-made tumor outline on the slide to confirm the coordinates line up.
 3. **Find tissue**: mark where tissue is on the preview, so later steps ignore the blank glass.
 4. **Tile**: lay a fixed grid over the slide, keep the tiles that contain tissue, and save them as a list. Each tile can then be read at several zoom levels that share one centre.
+5. **Export crops**: save a few chosen tiles as PNG images at every scale, so a person can look at what the models will see.
 
 Feature extraction and the models come in later milestones. See the [roadmap](roadmap.md).
 
@@ -114,6 +115,20 @@ How it works:
 - **Padding.** Output pixels that fall off the slide are white, and a separate `valid` mask marks them. Blank (unscanned) pixels inside the slide are white too, but stay valid.
 - **Tumor retention.** Reported two ways. Pixel retention is the share of tumor area covered by kept tiles. Lesion retention lists each connected piece of tumor with its size in µm, the share covered, and how many tiles touch it. A lesion is missed when no kept tile covers any of it. High pixel retention can hide a missed small lesion, so check both.
 
+### 5. Export crops
+
+The tiling command only lists positions. This command reads a few of those tiles from the slide and saves them as pictures.
+
+```sh
+python engine/export_crops.py data/fixtures/tumor_002.tif data/tiles/tumor_002.tiles.csv
+python engine/export_crops.py data/fixtures/normal_004.tif data/tiles/normal_004.tiles.csv --per-group 3
+python engine/export_crops.py SLIDE MANIFEST --tile-ids 89_196,60_171   # exactly these tiles
+```
+
+Tile size, scales and pixel size come from the manifest's JSON report, so the crops match the tiling run. It picks `--per-group` tiles (default 2) from each group: the largest tumor share (only when the run had an annotation), the most tissue, the least tissue among kept tiles, and tiles that reach past the slide edge (if any). Ties break in manifest order, so two runs choose the same tiles.
+
+Outputs go to `data/crops/`: one PNG per tile and scale (`<name>_<tile_id>_<scale>um.png`), a labelled side-by-side `<name>_<tile_id>_montage.png`, and `<name>.crops.json` with the choice, reasons, centres and stored level used. The crops are the same pixels `read_view` returns. This is for inspection and demos. Training will read tiles from the slide or from extracted features, and the choice between them is still open.
+
 ### Pixel size
 
 The commands use the pixel size of level 0, read as follows. OpenSlide's `mpp` is adopted (for Philips slides it equals the top-level `DICOM_PIXEL_SPACING`, which the file stores in millimetres, row then column). The scanner's pyramid record for level 0 (`PIIM...[0]`) gives a slightly different number. It is kept as an alternative with its difference, and the run stops if it differs by more than 2%. If `mpp` is missing or disagrees with the top-level spacing, the commands stop with exit code 5 and ask for a documented source. Spacing for other levels is the level-0 value times that level's downsampling. No dataset-wide value is built in. `inspect_slide.py` writes the result as `calibration_resolution`.
@@ -144,6 +159,7 @@ CAMELYON16 ships ASAP XML files. A `Tumor` polygon is tumor. An `Exclusion` poly
 | `annotations.py` | Load ASAP XML, check polygons, split tumor into lesions, rasterize a window. |
 | `tissue.py` | Tissue mask and its metrics (command). |
 | `tiling.py` | Tile grid, tissue filter, tumor retention, multi-scale reads and the benchmark (command). |
+| `export_crops.py` | Save PNG crops and montages for chosen tiles (command). |
 | `inspect_slide.py` | Inspection (command). |
 | `overlay_annotation.py` | Annotation overlay (command). |
 | `tests/` | Pytest checks. |
@@ -151,7 +167,7 @@ CAMELYON16 ships ASAP XML files. A `Tumor` polygon is tumor. An `Exclusion` poly
 ## Tests
 
 ```sh
-pytest                      # 162 unit tests on small synthetic slides, a few seconds
+pytest                      # 173 unit tests on small synthetic slides, a few seconds
 pytest -m real_slide -s     # runs the commands on the real fixtures and prints timings
 ruff check engine && ruff format --check engine
 ```
