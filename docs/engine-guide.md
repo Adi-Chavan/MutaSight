@@ -78,7 +78,7 @@ python engine/tissue.py data/fixtures/normal_004.tif
 | `<name>.tissue_overlay.png` | Shrunken slide with a green outline around tissue. With `--annotation`, a blue circle marks the tumor. |
 | `<name>.tissue.json` | Status, parameters, the mask's transform, tissue and rejected area, and (with an annotation) how much tumor stays inside the tissue mask. |
 
-A pixel is tissue when its colour saturation is at least 20 of 255. Glass has almost none. Small gaps are filled and specks under 100 preview pixels are dropped.
+A pixel is tissue when its colour saturation is at least 20 of 255. Glass has almost none. Small gaps are filled and specks under 100 preview pixels are dropped. A small piece (under 5,000 preview pixels) that lies entirely outside the box around the main tissue, grown by 300 preview pixels (about 2.3 mm), is dropped too. This removes debris along the scanner edge and slide border. A slide with no main-tissue piece is left alone, so a very small specimen is not emptied.
 
 ### 4. Tile a slide
 
@@ -151,7 +151,7 @@ CAMELYON16 ships ASAP XML files. A `Tumor` polygon is tumor. An `Exclusion` poly
 ## Tests
 
 ```sh
-pytest                      # 157 unit tests on small synthetic slides, a few seconds
+pytest                      # 162 unit tests on small synthetic slides, a few seconds
 pytest -m real_slide -s     # runs the commands on the real fixtures and prints timings
 ruff check engine && ruff format --check engine
 ```

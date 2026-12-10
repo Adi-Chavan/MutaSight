@@ -35,7 +35,14 @@ import shapely
 from PIL import Image
 
 from annotations import AnnotationError, load_asap_xml, tumor_lesions
-from tissue import CLOSE_PIXELS, MIN_OBJECT_PIXELS, MIN_SATURATION, detect_tissue
+from tissue import (
+    CLOSE_PIXELS,
+    MIN_OBJECT_PIXELS,
+    MIN_SATURATION,
+    REGION_MARGIN_PIXELS,
+    REGION_MIN_PIXELS,
+    detect_tissue,
+)
 from wsi import (
     CALIBRATION_REL_TOLERANCE,
     DEFAULT_MAX_SOURCE_PIXELS,
@@ -561,6 +568,8 @@ def process(args: argparse.Namespace) -> tuple[int, dict]:
                 "min_saturation": MIN_SATURATION,
                 "close_pixels": CLOSE_PIXELS,
                 "min_object_pixels": MIN_OBJECT_PIXELS,
+                "region_min_pixels": REGION_MIN_PIXELS,
+                "region_margin_pixels": REGION_MARGIN_PIXELS,
             },
         },
         "calibration": calibration,

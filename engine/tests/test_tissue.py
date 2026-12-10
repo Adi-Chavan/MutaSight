@@ -145,3 +145,43 @@ def test_bad_inputs_exit_2(tmp_path: Path, capsys) -> None:
     bogus.write_text("nope")
     assert main([str(bogus), "--out-dir", str(tmp_path / "o")]) == 2
     assert "bad.tif" in capsys.readouterr().err
+
+
+def test_small_pieces_far_from_the_main_tissue_are_dropped() -> None:
+    img = canvas(600, 300)
+    img[300:500, 50:250] = PINK  # main tissue
+    img[10:16, 50:120] = PINK  # thin debris near the slide edge, well away from the tissue
+    mask = detect_tissue(img, region_min_pixels=5000, region_margin_pixels=50)
+    assert mask[400, 150]
+    assert not mask[10:16, 50:120].any()
+
+
+def test_small_pieces_near_the_main_tissue_are_kept() -> None:
+    img = canvas(600, 300)
+    img[300:500, 50:250] = PINK
+    img[270:285, 100:130] = PINK  # fragment 15 px above the tissue: plausibly the same specimen
+    mask = detect_tissue(img, region_min_pixels=5000, region_margin_pixels=50)
+    assert mask[277, 115]
+
+
+def test_large_pieces_are_never_dropped_for_being_far_apart() -> None:
+    img = canvas(900, 300)
+    img[10:110, 50:250] = PINK
+    img[700:880, 50:250] = PINK
+    mask = detect_tissue(img, region_min_pixels=5000, region_margin_pixels=20)
+    assert mask[50, 150] and mask[800, 150]
+
+
+def test_without_any_large_piece_all_small_pieces_are_kept() -> None:
+    img = canvas(600, 300)
+    img[10:30, 50:90] = PINK
+    img[500:520, 200:240] = PINK
+    mask = detect_tissue(img, region_min_pixels=5000, region_margin_pixels=20)
+    assert mask[20, 70] and mask[510, 220]
+
+
+def test_region_filter_can_be_disabled() -> None:
+    img = canvas(600, 300)
+    img[300:500, 50:250] = PINK
+    img[10:16, 50:120] = PINK
+    assert detect_tissue(img, region_min_pixels=0)[12, 80]

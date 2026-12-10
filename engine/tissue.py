@@ -39,6 +39,10 @@ from wsi import (
 MIN_SATURATION = 20  # of 255; glass measures about 0 to 10 on the fixtures
 CLOSE_PIXELS = 5  # fills tears and gaps narrower than this many preview pixels
 MIN_OBJECT_PIXELS = 100  # drops specks smaller than this many preview pixels
+# Specimen region: the box around the main tissue pieces. Small pieces entirely outside it are
+# scanner-edge or slide-border debris, not specimen. All sizes are in preview pixels.
+REGION_MIN_PIXELS = 5000  # a piece this large counts as main tissue (about 0.3 mm2 at 32x)
+REGION_MARGIN_PIXELS = 300  # how far past the main tissue a small fragment still counts
 OVERLAY_MAX_SIDE = 1400
 
 EXIT_BAD_INPUT = 2
@@ -51,8 +55,15 @@ def detect_tissue(
     min_saturation: int = MIN_SATURATION,
     close_pixels: int = CLOSE_PIXELS,
     min_object_pixels: int = MIN_OBJECT_PIXELS,
+    region_min_pixels: int = REGION_MIN_PIXELS,
+    region_margin_pixels: int = REGION_MARGIN_PIXELS,
 ) -> np.ndarray:
-    """Boolean tissue mask, same height and width as the uint8 RGB input."""
+    """Boolean tissue mask, same height and width as the uint8 RGB input.
+
+    Pieces of at least `region_min_pixels` are main tissue. A smaller piece is dropped when it
+    lies entirely outside the box around the main tissue grown by `region_margin_pixels`.
+    `region_min_pixels=0` turns this off, and so does a slide with no main-tissue piece.
+    """
     if rgb.ndim != 3 or rgb.shape[2] != 3:
         raise ValueError(f"expected an RGB image of shape (H, W, 3), got {rgb.shape}")
     if rgb.dtype != np.uint8:
@@ -64,7 +75,22 @@ def detect_tissue(
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     keep = np.zeros(count, dtype=bool)
-    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_object_pixels  # label 0 is background
+    areas = stats[:, cv2.CC_STAT_AREA]
+    keep[1:] = areas[1:] >= min_object_pixels  # label 0 is background
+    main = keep & (areas >= region_min_pixels)
+    if region_min_pixels > 0 and main.any():
+        x0 = stats[main, cv2.CC_STAT_LEFT].min() - region_margin_pixels
+        y0 = stats[main, cv2.CC_STAT_TOP].min() - region_margin_pixels
+        x1 = (
+            stats[main, cv2.CC_STAT_LEFT] + stats[main, cv2.CC_STAT_WIDTH]
+        ).max() + region_margin_pixels
+        y1 = (
+            stats[main, cv2.CC_STAT_TOP] + stats[main, cv2.CC_STAT_HEIGHT]
+        ).max() + region_margin_pixels
+        left, top = stats[:, cv2.CC_STAT_LEFT], stats[:, cv2.CC_STAT_TOP]
+        right, bottom = left + stats[:, cv2.CC_STAT_WIDTH], top + stats[:, cv2.CC_STAT_HEIGHT]
+        inside = (left < x1) & (right > x0) & (top < y1) & (bottom > y0)
+        keep &= main | inside
     return keep[labels]
 
 
@@ -158,6 +184,8 @@ def process(
             "min_saturation": MIN_SATURATION,
             "close_pixels": CLOSE_PIXELS,
             "min_object_pixels": MIN_OBJECT_PIXELS,
+            "region_min_pixels": REGION_MIN_PIXELS,
+            "region_margin_pixels": REGION_MARGIN_PIXELS,
             "max_source_pixels": max_source_pixels,
         },
         "mask": {
